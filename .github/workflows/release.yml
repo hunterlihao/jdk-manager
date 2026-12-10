@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build 便携版 exe
+        run: npx tauri build --no-bundle
+
+      - name: 组装便携包
+        shell: pwsh
+        run: |
+          $stage = "dist-portable"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          # --no-bundle 不会按 productName 改名，产物是 Cargo 包名
+          $exe = Get-ChildItem "src-tauri\target\release\*.exe" |
+                 Where-Object { $_.Name -notmatch 'build-script' } |
+                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "没有产出 exe" }
+          "产物: $($exe.Name)"
+          Copy-Item $exe.FullName (Join-Path $stage "jdk-manager.exe") -Force
+          Copy-Item README.md, LICENSE $stage -Force
+          $zip = "jdk-manager-${{ github.ref_name }}-portable-win-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          "zip: {0:N0} KB" -f ((Get-Item $zip).Length / 1KB)
+          (Get-FileHash $zip -Algorithm SHA256).Hash | Out-File "$zip.sha256" -Encoding ascii
+
+      - name: 发布
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zip = "jdk-manager-$tag-portable-win-x64.zip"
+          gh release create $tag "$zip" "$zip.sha256" --title "JDK Manager $tag" --generate-notes
